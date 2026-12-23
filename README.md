@@ -101,6 +101,11 @@ Six tools across three resource types and two access modes, plus a diagnostic `p
 
 Each tool is detailed below with signature, motivation, and a concrete example.
 
+An acronym or value-set collection that a tool places in the request path must consist of
+letters, digits, `-` and `_`, as every BioPortal acronym does. An IRI is percent-encoded into a
+single path segment and may not be `.`, `..` or hold a control character. No argument may exceed
+4,096 characters. Each tool refuses any other value before contacting BioPortal.
+
 ---
 
 ### `get_ontology(acronym)`
@@ -133,7 +138,8 @@ Output:
 }
 ```
 
-Errors: empty acronym → `ValueError`; unknown acronym → 404 surfaced as a tool error.
+Errors: empty acronym, or one holding anything but letters, digits, `-` and `_` →
+`ValueError`; unknown acronym → 404 surfaced as a tool error.
 
 ---
 
@@ -469,7 +475,13 @@ The server reads exactly one environment variable:
 | `BIOPORTAL_API_KEY` | yes | BioPortal API key. Obtain from https://bioportal.bioontology.org/account. |
 
 Missing or blank values cause every tool that needs the key to raise `RuntimeError` at
-call time with a clear message.
+call time with a clear message. So does a key holding a space, a line break or any other
+character an HTTP header cannot carry; the message never repeats the key.
+
+The key travels only in the `Authorization` header and is removed from every error message. A
+redirect within BioPortal's own origin is followed, and one to any other origin is refused, so
+the key never travels to another host. A lookup must finish within 60 seconds, and an answer
+over 32 MiB is abandoned unread.
 
 ## License
 

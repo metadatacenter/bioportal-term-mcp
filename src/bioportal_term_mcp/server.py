@@ -16,7 +16,10 @@ models.
 
 from __future__ import annotations
 
+import json
 import os
+import re
+import time
 import urllib.parse
 from collections.abc import Mapping
 from importlib.metadata import PackageNotFoundError, version
@@ -26,11 +29,28 @@ from mcp.server.fastmcp import FastMCP
 from pydantic import BaseModel, Field
 
 BIOPORTAL_BASE_URL = "https://data.bioontology.org"
+# How long one connect, read or write may take.
 HTTP_TIMEOUT_SECONDS = 30.0
+# How long a whole lookup may take, redirects and the body included. A server that sends its
+# answer a byte at a time would otherwise hold a tool call open indefinitely, since each byte
+# resets the read timeout.
+HTTP_DEADLINE_SECONDS = 60.0
+# The largest answer read. The full ontology catalog is a few megabytes, so this leaves a wide
+# margin while keeping a runaway answer from exhausting memory.
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+# How many redirects within BioPortal's own origin a lookup follows.
+MAX_REDIRECTS = 5
+
+_REDACTED = "[REDACTED]"
 
 
 def _api_key() -> str:
-    """Reads the BioPortal API key from BIOPORTAL_API_KEY. Raises if absent."""
+    """Reads the BioPortal API key from BIOPORTAL_API_KEY. Raises if absent or unusable.
+
+    A key holding anything but visible ASCII, such as a line break pasted into the environment,
+    is refused here: the HTTP library would otherwise refuse the header with the whole key in its
+    message, and that message would reach the caller.
+    """
     key = os.environ.get("BIOPORTAL_API_KEY", "").strip()
     if not key:
         raise RuntimeError(
@@ -38,7 +58,48 @@ def _api_key() -> str:
             "Get a free key at https://bioportal.bioontology.org/account "
             "and export BIOPORTAL_API_KEY=<your-key> before launching the MCP."
         )
+    if not all("!" <= c <= "~" for c in key):
+        raise RuntimeError(
+            "BIOPORTAL_API_KEY contains a character an HTTP header cannot carry, such as a space "
+            "or a line break. Correct it, then restart the MCP."
+        )
     return key
+
+
+def _redact(text: str, key: str) -> str:
+    """The text with every occurrence of the API key replaced."""
+    return text.replace(key, _REDACTED) if key else text
+
+
+def _same_origin(url: httpx.URL, base: httpx.URL) -> bool:
+    """Whether `url` has the scheme, host and port of `base`."""
+    return (url.scheme, url.host, url.port) == (base.scheme, base.host, base.port)
+
+
+def _read_bounded(response: httpx.Response, deadline: float) -> bytes:
+    """The body of a streamed response, refused once it passes the size limit or the deadline.
+
+    A body that declares a length over the limit is refused before a byte of it is read.
+    """
+    declared = response.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_RESPONSE_BYTES:
+        raise ValueError(
+            f"BioPortal's answer exceeds the {MAX_RESPONSE_BYTES}-byte limit and was not read."
+        )
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.iter_bytes():
+        total += len(chunk)
+        if total > MAX_RESPONSE_BYTES:
+            raise ValueError(
+                f"BioPortal's answer exceeds the {MAX_RESPONSE_BYTES}-byte limit and was not read."
+            )
+        if time.monotonic() > deadline:
+            raise TimeoutError(
+                f"BioPortal did not finish answering within {HTTP_DEADLINE_SECONDS:g} seconds."
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 # A JSON object as BioPortal returns it. Its values are read through the guards below, which
@@ -49,16 +110,56 @@ JsonObject = Mapping[str, object]
 def _bioportal_get(path: str, params: dict[str, str] | None = None) -> object:
     """Authenticated GET against the BioPortal REST API, returning the decoded JSON body.
 
-    Follows 3xx redirects so a benign restructure on the BioPortal side doesn't surface
-    as a tool error. Raises httpx.HTTPStatusError on non-2xx final responses; FastMCP
-    turns those into structured tool errors the LLM can read.
+    `path` is built by the tools from validated parts; `params` are encoded by httpx. Follows
+    redirects within BioPortal's own origin, so a benign restructure on the BioPortal side
+    doesn't surface as a tool error, and refuses one that leaves it, so the key never travels to
+    another host. The whole exchange must finish within HTTP_DEADLINE_SECONDS and the body must
+    fit MAX_RESPONSE_BYTES. Raises httpx.HTTPStatusError on non-2xx final responses; FastMCP
+    turns those into structured tool errors the LLM can read. No error carries the key.
     """
-    headers = {"Authorization": f"apikey token={_api_key()}", "Accept": "application/json"}
-    url = f"{BIOPORTAL_BASE_URL}{path}"
-    with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS, follow_redirects=True) as client:
-        response = client.get(url, headers=headers, params=params or {})
-        response.raise_for_status()
-        return response.json()
+    key = _api_key()
+    headers = {"Authorization": f"apikey token={key}", "Accept": "application/json"}
+    base = httpx.URL(BIOPORTAL_BASE_URL)
+    url = httpx.URL(f"{BIOPORTAL_BASE_URL}{path}")
+    if not _same_origin(url, base):
+        raise ValueError(f"The request path {path!r} leaves BioPortal.")
+    request_params: dict[str, str] = params or {}
+    deadline = time.monotonic() + HTTP_DEADLINE_SECONDS
+    try:
+        with httpx.Client(timeout=HTTP_TIMEOUT_SECONDS, follow_redirects=False) as client:
+            for _ in range(MAX_REDIRECTS + 1):
+                with client.stream("GET", url, headers=headers, params=request_params) as response:
+                    if response.is_redirect:
+                        target = url.join(response.headers.get("location", ""))
+                        if not _same_origin(target, base):
+                            raise RuntimeError(
+                                f"BioPortal redirected {path} to another origin "
+                                f"({target.scheme}://{target.host}); the redirect was not followed."
+                            )
+                        url = target
+                        request_params = {}
+                        continue
+                    response.raise_for_status()
+                    body = _read_bounded(response, deadline)
+                    break
+                if time.monotonic() > deadline:
+                    raise TimeoutError(
+                        f"BioPortal did not finish answering within {HTTP_DEADLINE_SECONDS:g} seconds."
+                    )
+            else:
+                raise RuntimeError(f"BioPortal redirected {path} more than {MAX_REDIRECTS} times.")
+    except httpx.HTTPStatusError as e:
+        if key not in str(e):
+            raise
+        raise httpx.HTTPStatusError(
+            _redact(str(e), key), request=e.request, response=e.response
+        ) from None
+    except httpx.HTTPError as e:
+        raise RuntimeError(f"BioPortal request failed: {_redact(str(e), key)}") from None
+    try:
+        return json.loads(body)
+    except (ValueError, RecursionError):
+        raise ValueError(f"BioPortal's answer to {path} is not valid JSON.") from None
 
 
 def _bioportal_get_object(path: str, params: dict[str, str] | None = None) -> JsonObject:
@@ -107,11 +208,62 @@ def _objects(items: list[object]) -> list[JsonObject]:
 
 
 def _require_nonblank(value: str, field_name: str) -> str:
-    """Strips whitespace and rejects empty values with a clear, LLM-readable message."""
-    stripped = value.strip() if value else ""
+    """Strips whitespace and rejects empty values with a clear, LLM-readable message.
+
+    Also rejects a value longer than any identifier or search needs, and one holding a lone
+    surrogate, which no request can encode.
+    """
+    stripped = value.strip() if isinstance(value, str) else ""
     if not stripped:
         raise ValueError(f"{field_name} must be a non-empty string; got {value!r}.")
+    if len(stripped) > _MAX_ARGUMENT_LENGTH:
+        raise ValueError(
+            f"{field_name} is {len(stripped)} characters long; at most "
+            f"{_MAX_ARGUMENT_LENGTH} are accepted."
+        )
+    try:
+        stripped.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(f"{field_name} holds a character that cannot be encoded.") from None
     return stripped
+
+
+# The longest argument accepted. Real IRIs and searches are far shorter.
+_MAX_ARGUMENT_LENGTH = 4096
+
+# A BioPortal ontology or value-set collection acronym: letters, digits, '-' and '_'. Every
+# acronym in the catalog matches, and nothing that does can step out of its URL path segment.
+_ACRONYM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
+def _require_acronym(value: str, field_name: str) -> str:
+    """A non-blank acronym that can stand as one URL path segment, stripped of whitespace.
+
+    An acronym is placed in the request path as it is written, so anything else, such as '..',
+    '/', '?' or '#', would change which BioPortal endpoint is asked.
+    """
+    acronym = _require_nonblank(value, field_name)
+    if not _ACRONYM.fullmatch(acronym):
+        shown = acronym if len(acronym) <= 80 else acronym[:80] + "..."
+        raise ValueError(
+            f"{field_name} must be a BioPortal acronym of letters, digits, '-' and '_', "
+            f"such as 'DOID'; got {shown!r}."
+        )
+    return acronym
+
+
+def _require_iri(value: str, field_name: str) -> str:
+    """A non-blank IRI, stripped of whitespace, that is safe to percent-encode as one path segment.
+
+    Percent-encoding leaves '.' and '..' as they are, and a path holding either as a segment
+    would resolve to a different endpoint. No IRI is either, or holds a control character.
+    """
+    iri = _require_nonblank(value, field_name)
+    if iri in (".", ".."):
+        raise ValueError(f"{field_name} must be an IRI; got {iri!r}.")
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in iri):
+        raise ValueError(f"{field_name} holds a control character, which no IRI contains.")
+    return iri
 
 
 SERVER_NAME = "bioportal-term-mcp"
@@ -167,7 +319,7 @@ def get_ontology(acronym: str) -> OntologyTuple:
 
     Raises an error if the acronym is empty, unknown, or BioPortal is unreachable.
     """
-    acronym = _require_nonblank(acronym, "acronym")
+    acronym = _require_acronym(acronym, "acronym")
     payload = _bioportal_get_object(f"/ontologies/{acronym}")
     return OntologyTuple(
         acronym=_required_string(payload, "acronym", "ontology"),
@@ -301,8 +453,8 @@ def get_class(class_iri: str, ontology_acronym: str) -> ClassTuple:
     Two HTTP calls happen: one to the class endpoint, one to the ontology endpoint to
     fetch the ontology's display name. Raises an error if either lookup fails.
     """
-    class_iri = _require_nonblank(class_iri, "class_iri")
-    ontology_acronym = _require_nonblank(ontology_acronym, "ontology_acronym")
+    class_iri = _require_iri(class_iri, "class_iri")
+    ontology_acronym = _require_acronym(ontology_acronym, "ontology_acronym")
 
     # BioPortal class endpoint: /ontologies/{acronym}/classes/{double-url-encoded-iri}.
     # `safe=''` forces encoding of `:` and `/` which are normally path delimiters.
@@ -474,8 +626,8 @@ def get_value_set(value_set_iri: str, vs_collection: str) -> ValueSetTuple:
     Use this when the caller already knows the value-set IRI. For free-text lookup,
     use `find_value_set` instead.
     """
-    value_set_iri = _require_nonblank(value_set_iri, "value_set_iri")
-    vs_collection = _require_nonblank(vs_collection, "vs_collection")
+    value_set_iri = _require_iri(value_set_iri, "value_set_iri")
+    vs_collection = _require_acronym(vs_collection, "vs_collection")
 
     # Value sets are classes within the vs-collection ontology in BioPortal's URL space.
     encoded_iri = urllib.parse.quote(value_set_iri, safe="")
