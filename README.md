@@ -2,7 +2,7 @@
 
 [BioPortal](https://bioportal.bioontology.org/) is the largest open repository
 of biomedical (and increasingly cross-domain) ontologies. It contains over 1,000
-ontologies and value sets covering diseases, anatomy, phenotypes, chemicals,
+ontologies covering diseases, anatomy, phenotypes, chemicals,
 publication types, units of measure, and more. The point of working with an
 ontology rather than free text is the **IRI**: a stable identifier that says
 "this thing is *this* concept in *this* ontology", with a human
@@ -16,9 +16,9 @@ ontologies. The fix is to make BioPortal lookup a first-class capability the
 LLM can actually call — not paste-from-memory.
 
 This is a [Model Context Protocol](https://modelcontextprotocol.io/) server
-that exposes BioPortal a core part of BioPortal as six MCP tools. These tools provide two access modes (free-text
-**search** and exact **lookup-by-identifier**), three resource types
-(ontologies, classes, value sets), plus a `ping`. Each tool returns a
+that exposes a core part of BioPortal as four MCP tools. These tools provide two access modes (free-text
+**search** and exact **lookup-by-identifier**) and two resource types
+(ontologies and classes), plus a `ping`. Each tool returns a
 canonical typed tuple — `(IRI, acronym, name, ...)` — designed to be
 threaded into whatever the LLM does next: building a metadata schema,
 populating an instance, annotating a dataset, generating a form. The MCP
@@ -91,18 +91,17 @@ orchestrating LLM holds the context between calls.
 
 ## Tools
 
-Six tools across three resource types and two access modes, plus a diagnostic `ping`:
+Four tools across two resource types and two access modes, plus a diagnostic `ping`:
 
 |              | known identifier                              | free-text search                              |
 |---           |---                                            |---                                            |
 | **ontology** | `get_ontology(acronym)`                       | `find_ontology(query)`                        |
 | **class**    | `get_class(class_iri, ontology_acronym)`      | `find_class(query, ontology_acronym?)`        |
-| **value set**| `get_value_set(value_set_iri, vs_collection)` | `find_value_set(query, vs_collection)`        |
 
 Each tool is detailed below with signature, motivation, and a concrete example.
 
-An acronym or value-set collection that a tool places in the request path must consist of
-letters, digits, `-` and `_`, as every BioPortal acronym does. An IRI is percent-encoded into a
+An acronym that a tool places in the request path must consist of letters, digits, `-` and `_`,
+as every BioPortal acronym does. An IRI is percent-encoded into a
 single path segment and may not be `.`, `..` or hold a control character. No argument may exceed
 4,096 characters. Each tool refuses any other value before contacting BioPortal.
 
@@ -291,85 +290,6 @@ Input:
 
 Output: hits drawn from multiple ontologies (DOID, NCIT, MONDO, MESH, etc.), ranked by
 BioPortal's relevance score across the full corpus.
-
----
-
-### `get_value_set(value_set_iri, vs_collection)`
-
-```python
-get_value_set(value_set_iri: str, vs_collection: str) -> ValueSetTuple
-```
-
-Resolves a known value-set IRI within a named value-set collection to its canonical
-triple: `(value_set_iri, vs_collection, name)`.
-
-Value sets in BioPortal are classes within special "value-set collection" ontologies
-(e.g. `CEDARVS`, `HRAVS`); the collection acronym behaves like an ontology acronym in
-BioPortal's URL structure.
-
-**When to use.** The caller has the value-set IRI and knows which collection contains it.
-
-**Example**
-
-Input:
-
-```json
-{
-  "value_set_iri": "https://purl.humanatlas.io/vocab/hravs#HRAVS_1000161",
-  "vs_collection": "HRAVS"
-}
-```
-
-Output:
-
-```json
-{
-  "value_set_iri": "https://purl.humanatlas.io/vocab/hravs#HRAVS_1000161",
-  "vs_collection": "HRAVS",
-  "name": "Area unit"
-}
-```
-
----
-
-### `find_value_set(query, vs_collection, max_results=20)`
-
-```python
-find_value_set(query: str, vs_collection: str, max_results: int = 20) -> list[ValueSetTuple]
-```
-
-Free-text search for value sets within a named collection, returning a ranked list of
-candidates.
-
-**`vs_collection` is required** — the caller must name the collection to search (e.g.
-`CEDARVS`, `HRAVS`). The server intentionally does not presume a default, because BioPortal
-hosts value-set collections for multiple downstream communities and choosing one would
-couple this tool to a specific consumer.
-
-**When to use.** The caller knows part of the value set's name but not its IRI, and knows
-which value-set collection is relevant for their domain.
-
-`max_results` is capped at 50 client-side.
-
-**Example**
-
-Input:
-
-```json
-{ "query": "area unit", "vs_collection": "HRAVS", "max_results": 3 }
-```
-
-Output:
-
-```json
-[
-  {
-    "value_set_iri": "https://purl.humanatlas.io/vocab/hravs#HRAVS_1000161",
-    "vs_collection": "HRAVS",
-    "name": "Area unit"
-  }
-]
-```
 
 ---
 

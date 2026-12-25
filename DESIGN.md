@@ -18,8 +18,8 @@ consumer cannot. Couplings flow downstream, never upstream.
 
 - Docstrings like *"this returns the tuple needed by Foo's builder"*.
 - Field descriptions like *"value as expected by Bar.create()"*.
-- Hardcoded defaults derived from one consumer's conventions (e.g. assuming a specific
-  value-set-collection ontology because one downstream user prefers it).
+- Hardcoded defaults derived from one consumer's conventions (e.g. searching one
+  specific ontology because one downstream user prefers it).
 
 **What replaces them**: descriptions of what the tool returns, in BioPortal's own terms.
 If a consumer needs to map fields to a specific downstream API, that mapping belongs in
@@ -73,7 +73,7 @@ Likewise, supporting **multiple terminology services** (OLS, a private server) b
 
 ## Principle 5: The `get_*` / `find_*` pairing
 
-Each resource type (ontology / class / value set) gets two tools:
+Each resource type (ontology / class) gets two tools:
 
 - `get_X(known_identifier)` — caller already knows the IRI / acronym; resolves to the
   canonical tuple. One HTTP call, deterministic output.
@@ -166,5 +166,3 @@ Recorded so they are not relitigated.
   descriptions become part of the LLM-visible tool schema.
 - **BSD-2-Clause**, matching the conventions of the project that hosts the repository.
 - **One server, one repository**, reusable across consumers and with its own release cadence.
-- **`find_value_set` requires `vs_collection`.** With no presumed default list, the server takes
-  no opinion about which consumer's value-set collections matter.

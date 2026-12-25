@@ -3,7 +3,7 @@
 Start with these, in order:
 
 1. **[README.md](./README.md)** — what this project is, how to install and run it, the
-   six-tool inventory and current status.
+   four-tool inventory and current status.
 2. **[DESIGN.md](./DESIGN.md)** — the architectural principles. Read this *before* adding
    tools, or you'll be tempted to put intelligence in the server that belongs in the
    orchestrating LLM.

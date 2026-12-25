@@ -22,11 +22,9 @@ EXPECTED_TOOLS = {
     "find_ontology",
     "get_class",
     "find_class",
-    "get_value_set",
-    "find_value_set",
 }
 
-# A word shaped like one of this server's tool names, such as find_class or get_value_set.
+# A word shaped like one of this server's tool names, such as find_class or get_ontology.
 TOOL_NAME = re.compile(r"\b(?:get|find)_[a-z_]+\b")
 
 
@@ -51,8 +49,6 @@ EXPECTED_PARAMETERS = {
     "find_ontology": ({"query", "max_results"}, {"query"}),
     "get_class": ({"class_iri", "ontology_acronym"}, {"class_iri", "ontology_acronym"}),
     "find_class": ({"query", "ontology_acronym", "max_results"}, {"query"}),
-    "get_value_set": ({"value_set_iri", "vs_collection"}, {"value_set_iri", "vs_collection"}),
-    "find_value_set": ({"query", "vs_collection", "max_results"}, {"query", "vs_collection"}),
 }
 
 

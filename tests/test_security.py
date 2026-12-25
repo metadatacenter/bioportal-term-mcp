@@ -34,10 +34,8 @@ from bioportal_term_mcp.server import (
     _require_iri,
     find_class,
     find_ontology,
-    find_value_set,
     get_class,
     get_ontology,
-    get_value_set,
 )
 
 KEY = "0123abcd-4567-89ef-0123-456789abcdef"
@@ -101,7 +99,6 @@ HOSTILE_ACRONYMS = [
 def _acronym_calls(acronym: str):
     yield lambda: get_ontology(acronym)
     yield lambda: get_class("http://purl.obolibrary.org/obo/DOID_4", acronym)
-    yield lambda: get_value_set("http://example.org/vs/1", acronym)
 
 
 @pytest.mark.usefixtures("api_key", "no_network")
@@ -155,7 +152,6 @@ def test_an_iri_stays_one_percent_encoded_path_segment(iri: str):
             return_value=Response(200, json={"@id": iri, "prefLabel": "x", "acronym": "DOID", "name": "D"})
         )
         get_class(iri, "DOID")
-        get_value_set(iri, "HRAVS")
     for call in route.calls:
         url = call.request.url
         assert url.host == "data.bioontology.org"
@@ -173,8 +169,6 @@ def test_an_iri_stays_one_percent_encoded_path_segment(iri: str):
 def test_an_iri_no_path_can_carry_is_refused_before_any_request(iri: str):
     with pytest.raises(ValueError):
         get_class(iri, "DOID")
-    with pytest.raises(ValueError):
-        get_value_set(iri, "HRAVS")
 
 
 def test_an_iri_check_keeps_ordinary_iris():
@@ -205,9 +199,8 @@ def test_a_search_argument_stays_one_query_parameter(query: str):
         route = router.get(f"{BASE}/search").mock(return_value=Response(200, json={"collection": []}))
         find_class(query, max_results=5)
         find_class(query, ontology_acronym=query.strip() + "X", max_results=5)
-        find_value_set(query, query.strip() + "X", max_results=5)
-    assert route.call_count == 3
-    expected_ontologies = [None, query.strip() + "X", query.strip() + "X"]
+    assert route.call_count == 2
+    expected_ontologies = [None, query.strip() + "X"]
     for call, ontologies in zip(route.calls, expected_ontologies):
         url = call.request.url
         assert url.host == "data.bioontology.org"
@@ -226,7 +219,6 @@ def test_a_search_argument_stays_one_query_parameter(query: str):
     [
         lambda: find_class("x" * 5000),
         lambda: find_ontology("x" * 5000),
-        lambda: find_value_set("x" * 5000, "HRAVS"),
         lambda: get_class("http://x.org/" + "a" * 5000, "DOID"),
         lambda: find_class("\ud800"),
         lambda: get_class("http://x.org/\udfff", "DOID"),
@@ -460,8 +452,6 @@ VALID_ARGUMENTS = {
     "find_ontology": {"query": "disease", "max_results": 5},
     "get_class": {"class_iri": "http://purl.obolibrary.org/obo/DOID_4", "ontology_acronym": "DOID"},
     "find_class": {"query": "melanoma", "ontology_acronym": "DOID", "max_results": 5},
-    "get_value_set": {"value_set_iri": "http://example.org/vs/1", "vs_collection": "HRAVS"},
-    "find_value_set": {"query": "unit", "vs_collection": "HRAVS", "max_results": 5},
 }
 
 HOSTILE_VALUES: list[object] = [
@@ -522,8 +512,6 @@ def test_every_tool_answers_every_argument_shape_with_a_result_or_a_tool_error(n
         ("get_ontology", "acronym"),
         ("get_class", "ontology_acronym"),
         ("get_class", "class_iri"),
-        ("get_value_set", "vs_collection"),
-        ("get_value_set", "value_set_iri"),
     ],
 )
 @pytest.mark.parametrize("value", [None, 42, ["DOID"], {"a": 1}, "", "..", "x\r\ny"])

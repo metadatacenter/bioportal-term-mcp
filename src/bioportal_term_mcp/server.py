@@ -1,13 +1,12 @@
 """
-MCP server for resolving BioPortal ontologies, classes, and value sets into canonical
+MCP server for resolving BioPortal ontologies and classes into canonical
 (IRI, acronym, name, ...) tuples.
 
-Six tools across three resource types and two access modes:
+Four tools across two resource types and two access modes:
 
                           known-identifier            free-text search
   ontology                get_ontology                find_ontology
   class                   get_class                   find_class
-  value set               get_value_set               find_value_set
 
 The server has no knowledge of any downstream consumer. Each tool returns a typed tuple
 identifying the requested resource; consumers map those tuples into their own domain
@@ -231,7 +230,7 @@ def _require_nonblank(value: str, field_name: str) -> str:
 # The longest argument accepted. Real IRIs and searches are far shorter.
 _MAX_ARGUMENT_LENGTH = 4096
 
-# A BioPortal ontology or value-set collection acronym: letters, digits, '-' and '_'. Every
+# A BioPortal ontology acronym: letters, digits, '-' and '_'. Every
 # acronym in the catalog matches, and nothing that does can step out of its URL path segment.
 _ACRONYM = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
@@ -590,109 +589,6 @@ def find_class(
                 label=label,
                 ontology_acronym=acronym,
                 ontology_name=_optional_string(ontology_meta, "name"),
-            )
-        )
-
-    return hits
-
-
-# ---------------------------------------------------------------------------
-# Tool: get_value_set
-#
-# Value sets in BioPortal are classes within special "value-set collection"
-# ontologies (e.g. CEDARVS, HRAVS). This tool maps a known value-set IRI
-# within a known collection to its canonical identification tuple.
-# ---------------------------------------------------------------------------
-
-
-class ValueSetTuple(BaseModel):
-    """Canonical identification of a value set within a BioPortal value-set collection."""
-
-    value_set_iri: str = Field(description="Canonical IRI for the value set.")
-    vs_collection: str = Field(
-        description="Acronym of the value-set collection ontology, e.g. 'CEDARVS' or 'HRAVS'."
-    )
-    name: str = Field(description="Human-readable name of the value set (skos:prefLabel).")
-
-
-@mcp.tool()
-def get_value_set(value_set_iri: str, vs_collection: str) -> ValueSetTuple:
-    """Resolves a value-set IRI within a BioPortal value-set collection to its canonical triple.
-
-    Returns (value_set_iri, vs_collection, name). Value sets in BioPortal are classes
-    within special "value-set collection" ontologies (CEDARVS, HRAVS, etc.); the
-    collection acronym behaves like an ontology acronym in BioPortal's URL structure.
-
-    Use this when the caller already knows the value-set IRI. For free-text lookup,
-    use `find_value_set` instead.
-    """
-    value_set_iri = _require_iri(value_set_iri, "value_set_iri")
-    vs_collection = _require_acronym(vs_collection, "vs_collection")
-
-    # Value sets are classes within the vs-collection ontology in BioPortal's URL space.
-    encoded_iri = urllib.parse.quote(value_set_iri, safe="")
-    payload = _bioportal_get_object(f"/ontologies/{vs_collection}/classes/{encoded_iri}")
-
-    found_iri = _required_string(payload, "@id", "value set")
-    name = _optional_string(payload, "prefLabel") or found_iri
-
-    return ValueSetTuple(
-        value_set_iri=found_iri,
-        vs_collection=vs_collection,
-        name=name,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Tool: find_value_set
-#
-# Free-text search for value sets within a specified value-set-collection
-# ontology. The caller must name the collection (e.g. 'CEDARVS', 'HRAVS') —
-# there is no presumed default, because BioPortal hosts value-set collections
-# for multiple downstream communities and presuming one would couple this
-# tool to a specific consumer.
-# ---------------------------------------------------------------------------
-
-
-@mcp.tool()
-def find_value_set(
-    query: str,
-    vs_collection: str,
-    max_results: int = 20,
-) -> list[ValueSetTuple]:
-    """Free-text search for value sets within a named collection, returning a ranked list.
-
-    Use this when the caller knows part of the value set's name (e.g. 'area unit')
-    but not its IRI. For known-IRI lookup, use `get_value_set` directly.
-
-    `vs_collection` is required — pass the acronym of the value-set-collection ontology
-    to search (e.g. 'CEDARVS', 'HRAVS'). The caller is expected to know which collection
-    is relevant for their domain; this MCP intentionally does not presume one.
-
-    Each hit carries (value_set_iri, vs_collection, name) — the same shape as
-    `get_value_set`'s return.
-
-    `max_results` is capped at 50 client-side.
-    """
-    query = _require_nonblank(query, "query")
-    vs_collection = _require_nonblank(vs_collection, "vs_collection")
-    capped_max = max(1, min(max_results, _MAX_SEARCH_RESULTS))
-
-    params: dict[str, str] = {
-        "q": query,
-        "ontologies": vs_collection,
-        "pagesize": str(capped_max),
-    }
-    payload = _bioportal_get_object("/search", params=params)
-
-    hits: list[ValueSetTuple] = []
-    for entry in _search_hits(payload):
-        value_set_iri = _required_string(entry, "@id", "search hit")
-        hits.append(
-            ValueSetTuple(
-                value_set_iri=value_set_iri,
-                vs_collection=_hit_ontology_acronym(entry),
-                name=_optional_string(entry, "prefLabel") or value_set_iri,
             )
         )
 

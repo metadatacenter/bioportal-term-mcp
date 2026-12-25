@@ -27,17 +27,14 @@ from bioportal_term_mcp.server import (
     ClassSearchHit,
     ClassTuple,
     OntologyTuple,
-    ValueSetTuple,
     _extract_acronym_from_ontology_link,
     _first_label_string,
     _rank_ontology_match,
     _require_nonblank,
     find_class,
     find_ontology,
-    find_value_set,
     get_class,
     get_ontology,
-    get_value_set,
     ping,
 )
 
@@ -875,214 +872,6 @@ class TestFindClassErrors:
 
 
 # ---------------------------------------------------------------------------
-# find_value_set — mocked HTTP
-# ---------------------------------------------------------------------------
-
-
-class TestFindValueSetHappyPath:
-    @respx.mock
-    def test_returns_value_set_hits(self, api_key: None):
-        respx.get("https://data.bioontology.org/search").mock(
-            return_value=Response(
-                200,
-                json=_search_response_with_hits(
-                    [
-                        {
-                            "@id": "https://purl.humanatlas.io/vocab/hravs#HRAVS_1000161",
-                            "prefLabel": "Area unit",
-                            "ontology": {
-                                "@id": "https://data.bioontology.org/ontologies/HRAVS",
-                                "acronym": "HRAVS",
-                                "name": "HRA Value Set",
-                            },
-                        }
-                    ]
-                ),
-            )
-        )
-
-        results = find_value_set("area unit", vs_collection="HRAVS")
-
-        assert len(results) == 1
-        assert isinstance(results[0], ValueSetTuple)
-        assert results[0].value_set_iri == "https://purl.humanatlas.io/vocab/hravs#HRAVS_1000161"
-        assert results[0].vs_collection == "HRAVS"
-        assert results[0].name == "Area unit"
-
-    @respx.mock
-    def test_vs_collection_scopes_the_search(self, api_key: None):
-        route = respx.get("https://data.bioontology.org/search").mock(
-            return_value=Response(200, json=_search_response_with_hits([]))
-        )
-
-        find_value_set("area unit", vs_collection="HRAVS")
-
-        sent_url = str(route.calls.last.request.url)
-        assert "ontologies=HRAVS" in sent_url
-
-    @respx.mock
-    def test_max_results_sets_pagesize(self, api_key: None):
-        route = respx.get("https://data.bioontology.org/search").mock(
-            return_value=Response(200, json=_search_response_with_hits([]))
-        )
-
-        find_value_set("area unit", vs_collection="HRAVS", max_results=5)
-
-        sent_url = str(route.calls.last.request.url)
-        assert "pagesize=5" in sent_url
-
-    @respx.mock
-    def test_max_results_capped_at_50(self, api_key: None):
-        route = respx.get("https://data.bioontology.org/search").mock(
-            return_value=Response(200, json=_search_response_with_hits([]))
-        )
-
-        find_value_set("area unit", vs_collection="HRAVS", max_results=10000)
-
-        sent_url = str(route.calls.last.request.url)
-        assert "pagesize=50" in sent_url
-
-    @respx.mock
-    def test_empty_results_return_empty_list(self, api_key: None):
-        respx.get("https://data.bioontology.org/search").mock(
-            return_value=Response(200, json=_search_response_with_hits([]))
-        )
-
-        results = find_value_set("xyzabc-no-match", vs_collection="HRAVS")
-
-        assert results == []
-
-    @respx.mock
-    def test_falls_back_to_link_extraction_when_ontology_metadata_absent(
-        self, api_key: None
-    ):
-        respx.get("https://data.bioontology.org/search").mock(
-            return_value=Response(
-                200,
-                json=_search_response_with_hits(
-                    [
-                        {
-                            "@id": "https://purl.humanatlas.io/vocab/hravs#HRAVS_1000161",
-                            "prefLabel": "Area unit",
-                            "links": {
-                                "ontology": "https://data.bioontology.org/ontologies/HRAVS"
-                            },
-                        }
-                    ]
-                ),
-            )
-        )
-
-        results = find_value_set("area unit", vs_collection="HRAVS")
-
-        assert len(results) == 1
-        assert results[0].vs_collection == "HRAVS"
-
-
-@pytest.mark.usefixtures("no_network")
-class TestFindValueSetValidation:
-    @pytest.mark.parametrize("bad", ["", "   ", "\t"])
-    def test_rejects_empty_query(self, api_key: None, bad: str):
-        with pytest.raises(ValueError, match="query must be a non-empty"):
-            find_value_set(bad, vs_collection="HRAVS")
-
-    @pytest.mark.parametrize("bad", ["", "   ", "\t"])
-    def test_rejects_empty_vs_collection(self, api_key: None, bad: str):
-        # vs_collection is required; an empty string is a bug.
-        with pytest.raises(ValueError, match="vs_collection must be a non-empty"):
-            find_value_set("area unit", vs_collection=bad)
-
-
-class TestFindValueSetErrors:
-    @respx.mock
-    def test_5xx_surfaces_as_http_status_error(self, api_key: None):
-        respx.get("https://data.bioontology.org/search").mock(
-            return_value=Response(503)
-        )
-
-        with pytest.raises(httpx.HTTPStatusError) as exc_info:
-            find_value_set("area unit", vs_collection="HRAVS")
-
-        assert exc_info.value.response.status_code == 503
-
-
-# ---------------------------------------------------------------------------
-# get_value_set — mocked HTTP
-# ---------------------------------------------------------------------------
-
-
-HRAVS_AREA_UNIT_IRI = "https://purl.humanatlas.io/vocab/hravs#HRAVS_1000161"
-HRAVS_AREA_UNIT_IRI_ENCODED = (
-    "https%3A%2F%2Fpurl.humanatlas.io%2Fvocab%2Fhravs%23HRAVS_1000161"
-)
-
-
-class TestGetValueSetHappyPath:
-    @respx.mock
-    def test_returns_canonical_tuple(self, api_key: None):
-        respx.get(
-            f"https://data.bioontology.org/ontologies/HRAVS/classes/{HRAVS_AREA_UNIT_IRI_ENCODED}"
-        ).mock(
-            return_value=Response(
-                200,
-                json={
-                    "@id": HRAVS_AREA_UNIT_IRI,
-                    "prefLabel": "Area unit",
-                    "numChildren": 40,
-                },
-            )
-        )
-
-        result = get_value_set(HRAVS_AREA_UNIT_IRI, "HRAVS")
-
-        assert isinstance(result, ValueSetTuple)
-        assert result.value_set_iri == HRAVS_AREA_UNIT_IRI
-        assert result.vs_collection == "HRAVS"
-        assert result.name == "Area unit"
-
-    @respx.mock
-    def test_url_encodes_value_set_iri_correctly(self, api_key: None):
-        # IRI contains `:`, `/`, and `#` which must all be percent-encoded in the URL path.
-        route = respx.get(
-            f"https://data.bioontology.org/ontologies/HRAVS/classes/{HRAVS_AREA_UNIT_IRI_ENCODED}"
-        ).mock(
-            return_value=Response(
-                200, json={"@id": HRAVS_AREA_UNIT_IRI, "prefLabel": "Area unit"}
-            )
-        )
-
-        get_value_set(HRAVS_AREA_UNIT_IRI, "HRAVS")
-
-        assert route.called
-
-
-@pytest.mark.usefixtures("no_network")
-class TestGetValueSetValidation:
-    @pytest.mark.parametrize("bad", ["", "   ", "\t"])
-    def test_rejects_empty_value_set_iri(self, api_key: None, bad: str):
-        with pytest.raises(ValueError, match="value_set_iri must be a non-empty"):
-            get_value_set(bad, "HRAVS")
-
-    @pytest.mark.parametrize("bad", ["", "   ", "\t"])
-    def test_rejects_empty_vs_collection(self, api_key: None, bad: str):
-        with pytest.raises(ValueError, match="vs_collection must be a non-empty"):
-            get_value_set(HRAVS_AREA_UNIT_IRI, bad)
-
-
-class TestGetValueSetErrors:
-    @respx.mock
-    def test_404_surfaces_as_http_status_error(self, api_key: None):
-        respx.get(
-            f"https://data.bioontology.org/ontologies/HRAVS/classes/{HRAVS_AREA_UNIT_IRI_ENCODED}"
-        ).mock(return_value=Response(404, json={"error": "not found"}))
-
-        with pytest.raises(httpx.HTTPStatusError) as exc_info:
-            get_value_set(HRAVS_AREA_UNIT_IRI, "HRAVS")
-
-        assert exc_info.value.response.status_code == 404
-
-
-# ---------------------------------------------------------------------------
 # Replay tests
 #
 # These tests serve the tools answers recorded from the real BioPortal API on
@@ -1147,17 +936,6 @@ class TestGetClass:
         assert result.label
 
 
-class TestGetValueSet:
-    def test_hravs_area_unit_resolves(self, recorded_bioportal: respx.MockRouter):
-        result = get_value_set(
-            "https://purl.humanatlas.io/vocab/hravs#HRAVS_1000161", "HRAVS"
-        )
-
-        assert result.value_set_iri == "https://purl.humanatlas.io/vocab/hravs#HRAVS_1000161"
-        assert result.vs_collection == "HRAVS"
-        assert result.name  # whatever BioPortal returns, it should be non-empty
-
-
 class TestFindOntology:
     def test_finds_doid_by_substring(self, recorded_bioportal: respx.MockRouter):
         results = find_ontology("human disease", max_results=10)
@@ -1173,20 +951,6 @@ class TestFindOntology:
         assert len(results) > 0
         # NCIT itself should be the first result for an exact-acronym query.
         assert results[0].acronym == "NCIT"
-
-
-class TestFindValueSet:
-    def test_search_hravs_for_area_unit_finds_known_value_set(
-        self, recorded_bioportal: respx.MockRouter
-    ):
-        results = find_value_set("area unit", vs_collection="HRAVS", max_results=10)
-
-        assert len(results) > 0
-        # All hits should be in HRAVS (the scope we requested).
-        assert all(hit.vs_collection == "HRAVS" for hit in results)
-        # The canonical HRAVS_1000161 (Area unit) should be among the top hits for this query.
-        iris = [hit.value_set_iri for hit in results]
-        assert any("HRAVS_1000161" in iri for iri in iris)
 
 
 class TestFindClass:

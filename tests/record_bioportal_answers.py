@@ -40,10 +40,8 @@ from bioportal_term_mcp.server import (
     BIOPORTAL_BASE_URL,
     find_class,
     find_ontology,
-    find_value_set,
     get_class,
     get_ontology,
-    get_value_set,
 )
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "bioportal"
@@ -58,10 +56,8 @@ TRIMMED = "only the fields server.py reads from each entry"
 RECORDED_CALLS: list[Callable[[], object]] = [
     lambda: get_ontology("DOID"),
     lambda: get_class("http://purl.obolibrary.org/obo/DOID_4", "DOID"),
-    lambda: get_value_set("https://purl.humanatlas.io/vocab/hravs#HRAVS_1000161", "HRAVS"),
     lambda: find_ontology("human disease", max_results=10),
     lambda: find_ontology("NCIT", max_results=10),
-    lambda: find_value_set("area unit", vs_collection="HRAVS", max_results=10),
     lambda: find_class("disease", ontology_acronym="DOID", max_results=10),
     lambda: find_class("melanoma", max_results=20),
 ]
