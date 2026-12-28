@@ -145,7 +145,7 @@ Errors: empty acronym, or one holding anything but letters, digits, `-` and `_` 
 ### `find_ontology(query, max_results=20)`
 
 ```python
-find_ontology(query: str, max_results: int = 20) -> list[OntologyTuple]
+find_ontology(query: str, max_results: int = 20, page: int = 1) -> list[OntologyTuple]
 ```
 
 Free-text search over BioPortal's full ontology catalog, returning a ranked list of
@@ -401,7 +401,7 @@ character an HTTP header cannot carry; the message never repeats the key.
 The key travels only in the `Authorization` header and is removed from every error message. A
 redirect within BioPortal's own origin is followed, and one to any other origin is refused, so
 the key never travels to another host. A lookup must finish within 60 seconds, and an answer
-over 32 MiB is abandoned unread.
+over 32 MiB is abandoned unread. Successful GET responses (including the `/ontologies` catalog) are cached in memory with a 5-minute TTL, and `get_class` validates absolute IRI syntax before contacting BioPortal.
 
 ## License
 

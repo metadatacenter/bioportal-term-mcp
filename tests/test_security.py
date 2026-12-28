@@ -130,15 +130,10 @@ def test_a_refused_acronym_is_shown_truncated():
 
 SMUGGLING_IRIS = [
     "http://purl.obolibrary.org/obo/DOID_4",
-    "../../users",
-    "../users?apikey=x",
-    "a/../../../users",
+    "http://example.org/a/../../../users",
     "http://example.org/a?b=c&d=e#f",
     "http://evil.example/@x",
-    "%2e%2e",
-    "%2e%2e%2f%2e%2e%2fusers",
-    "..%2fusers",
-    "...",
+    "http://example.org/%2e%2e/%2e%2e/users",
     "http://example.org/caf\u00e9",
     "urn:x:\u202e",
 ]
@@ -165,14 +160,39 @@ def test_an_iri_stays_one_percent_encoded_path_segment(iri: str):
 
 
 @pytest.mark.usefixtures("api_key", "no_network")
-@pytest.mark.parametrize("iri", [".", "..", " .. ", "http://x.org/\r\nX: y", "x\x00", "x\x7f", "x\x1b[31m"])
+@pytest.mark.parametrize(
+    "iri",
+    [
+        ".",
+        "..",
+        " .. ",
+        "...",
+        "../../users",
+        "../users?apikey=x",
+        "a/../../../users",
+        "%2e%2e",
+        "%2e%2e%2f%2e%2e%2fusers",
+        "..%2fusers",
+        "not-an-iri",
+        "://missing-scheme",
+        "1bad:scheme",
+        "http:",
+        "http://",
+        "http://example.org/has space",
+        "http://example.org/<tag>",
+        "http://x.org/\r\nX: y",
+        "x\x00",
+        "x\x7f",
+        "x\x1b[31m",
+    ],
+)
 def test_an_iri_no_path_can_carry_is_refused_before_any_request(iri: str):
     with pytest.raises(ValueError):
         get_class(iri, "DOID")
 
 
 def test_an_iri_check_keeps_ordinary_iris():
-    for iri in ["http://purl.obolibrary.org/obo/DOID_4", "urn:uuid:1", "https://x.org/a?b#c", "..."]:
+    for iri in ["http://purl.obolibrary.org/obo/DOID_4", "urn:uuid:1", "https://x.org/a?b#c", "obo:DOID_4"]:
         assert _require_iri(iri, "class_iri") == iri
 
 
@@ -449,9 +469,9 @@ def test_an_answer_of_the_wrong_shape_is_a_clean_error_or_skipped(payload: objec
 VALID_ARGUMENTS = {
     "ping": {"message": "hello"},
     "get_ontology": {"acronym": "DOID"},
-    "find_ontology": {"query": "disease", "max_results": 5},
+    "find_ontology": {"query": "disease", "max_results": 5, "page": 1},
     "get_class": {"class_iri": "http://purl.obolibrary.org/obo/DOID_4", "ontology_acronym": "DOID"},
-    "find_class": {"query": "melanoma", "ontology_acronym": "DOID", "max_results": 5},
+    "find_class": {"query": "melanoma", "ontology_acronym": "DOID", "max_results": 5, "page": 1},
 }
 
 HOSTILE_VALUES: list[object] = [

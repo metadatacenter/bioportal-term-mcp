@@ -20,6 +20,8 @@ import os
 import re
 import time
 import urllib.parse
+import copy
+from collections import OrderedDict
 from collections.abc import Mapping
 from importlib.metadata import PackageNotFoundError, version
 
@@ -41,6 +43,50 @@ MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 MAX_REDIRECTS = 5
 
 _REDACTED = "[REDACTED]"
+
+# In-memory TTL cache for successful GET responses (decoded JSON payloads). BioPortal's ontology
+# catalog (`/ontologies`) is several megabytes and rarely changes within a session, and repeated
+# `get_class` calls against the same ontology re-read `/ontologies/{acronym}` on every call.
+CACHE_TTL_SECONDS = 300.0
+CACHE_MAX_ENTRIES = 256
+_CacheKey = tuple[str, tuple[tuple[str, str], ...]]
+_response_cache: OrderedDict[_CacheKey, tuple[float, object]] = OrderedDict()
+
+
+def clear_cache() -> None:
+    """Clears the in-memory BioPortal response cache."""
+    _response_cache.clear()
+
+
+def _cache_key(path: str, params: dict[str, str] | None) -> _CacheKey:
+    return (path, tuple(sorted((params or {}).items())))
+
+
+def _cache_get(key: _CacheKey) -> tuple[bool, object]:
+    entry = _response_cache.get(key)
+    if entry is None:
+        return (False, None)
+    expires_at, payload = entry
+    if time.monotonic() >= expires_at:
+        _response_cache.pop(key, None)
+        return (False, None)
+    _response_cache.move_to_end(key)
+    return (True, copy.deepcopy(payload))
+
+
+def _cache_put(key: _CacheKey, payload: object) -> None:
+    if CACHE_TTL_SECONDS <= 0 or CACHE_MAX_ENTRIES <= 0:
+        return
+    now = time.monotonic()
+    # Evict expired entries first, then oldest entries if at capacity.
+    expired = [k for k, (exp, _) in _response_cache.items() if now >= exp]
+    for k in expired:
+        _response_cache.pop(k, None)
+    _response_cache[key] = (now + CACHE_TTL_SECONDS, copy.deepcopy(payload))
+    _response_cache.move_to_end(key)
+    while len(_response_cache) > CACHE_MAX_ENTRIES:
+        _response_cache.popitem(last=False)
+
 
 
 def _api_key() -> str:
@@ -122,6 +168,10 @@ def _bioportal_get(path: str, params: dict[str, str] | None = None) -> object:
     url = httpx.URL(f"{BIOPORTAL_BASE_URL}{path}")
     if not _same_origin(url, base):
         raise ValueError(f"The request path {path!r} leaves BioPortal.")
+    cache_key = _cache_key(path, params)
+    hit, cached = _cache_get(cache_key)
+    if hit:
+        return cached
     request_params: dict[str, str] = params or {}
     deadline = time.monotonic() + HTTP_DEADLINE_SECONDS
     try:
@@ -156,9 +206,11 @@ def _bioportal_get(path: str, params: dict[str, str] | None = None) -> object:
     except httpx.HTTPError as e:
         raise RuntimeError(f"BioPortal request failed: {_redact(str(e), key)}") from None
     try:
-        return json.loads(body)
+        decoded = json.loads(body)
     except (ValueError, RecursionError):
         raise ValueError(f"BioPortal's answer to {path} is not valid JSON.") from None
+    _cache_put(cache_key, decoded)
+    return decoded
 
 
 def _bioportal_get_object(path: str, params: dict[str, str] | None = None) -> JsonObject:
@@ -251,18 +303,60 @@ def _require_acronym(value: str, field_name: str) -> str:
     return acronym
 
 
-def _require_iri(value: str, field_name: str) -> str:
-    """A non-blank IRI, stripped of whitespace, that is safe to percent-encode as one path segment.
+# RFC 3986 scheme syntax: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
+_IRI_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
+# Characters disallowed anywhere in an IRI (RFC 3987 §2.2).
+_IRI_FORBIDDEN_CHARS = frozenset('<>"{}|\\^`')
+# Upper bound for page numbers so pathological values cannot overflow slicing or BioPortal paging.
+_MAX_PAGE = 10_000
 
-    Percent-encoding leaves '.' and '..' as they are, and a path holding either as a segment
-    would resolve to a different endpoint. No IRI is either, or holds a control character.
+
+def _require_iri(value: str, field_name: str) -> str:
+    """A non-blank absolute IRI (RFC 3987), stripped of surrounding whitespace.
+
+    Requires a valid scheme (e.g. 'http', 'https', 'urn'), a non-empty authority for hierarchical
+    '//' IRIs or a non-empty scheme-specific part otherwise, and refuses whitespace, control
+    characters, and characters forbidden in IRIs.
     """
     iri = _require_nonblank(value, field_name)
-    if iri in (".", ".."):
-        raise ValueError(f"{field_name} must be an IRI; got {iri!r}.")
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in iri):
         raise ValueError(f"{field_name} holds a control character, which no IRI contains.")
+    if any(c.isspace() for c in iri):
+        raise ValueError(f"{field_name} must be a valid absolute IRI without whitespace; got {iri!r}.")
+    if any(c in _IRI_FORBIDDEN_CHARS for c in iri):
+        raise ValueError(f"{field_name} holds a character forbidden in IRIs; got {iri!r}.")
+    colon = iri.find(":")
+    if colon <= 0 or not _IRI_SCHEME.fullmatch(iri[:colon]):
+        shown = iri if len(iri) <= 80 else iri[:80] + "..."
+        raise ValueError(
+            f"{field_name} must be an absolute IRI with a valid scheme (e.g. 'http://...' or 'urn:...'); "
+            f"got {shown!r}."
+        )
+    try:
+        parsed = urllib.parse.urlsplit(iri)
+    except ValueError as e:
+        raise ValueError(f"{field_name} is not a valid IRI: {e}") from None
+    rest = iri[colon + 1 :]
+    if rest.startswith("//"):
+        try:
+            hostname = parsed.hostname
+        except ValueError as e:
+            raise ValueError(f"{field_name} has an invalid authority: {e}") from None
+        if not parsed.netloc or not hostname:
+            raise ValueError(f"{field_name} must carry a host after '://'; got {iri!r}.")
+    else:
+        if not parsed.path and not parsed.query and not parsed.fragment:
+            raise ValueError(f"{field_name} must carry a scheme-specific identifier after ':'; got {iri!r}.")
     return iri
+
+
+def _require_page(page: int) -> int:
+    """Validates a 1-indexed pagination page number."""
+    if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+        raise ValueError(f"page must be a positive integer (1 or greater); got {page!r}.")
+    if page > _MAX_PAGE:
+        raise ValueError(f"page must be at most {_MAX_PAGE}; got {page!r}.")
+    return page
 
 
 SERVER_NAME = "bioportal-term-mcp"
@@ -362,7 +456,7 @@ def _rank_ontology_match(tuple_: OntologyTuple, query_lower: str) -> tuple[int, 
 
 
 @mcp.tool()
-def find_ontology(query: str, max_results: int = 20) -> list[OntologyTuple]:
+def find_ontology(query: str, max_results: int = 20, page: int = 1) -> list[OntologyTuple]:
     """Free-text search for BioPortal ontologies, returning a ranked list of candidates.
 
     Use this when the caller knows part of the ontology's name or acronym but not the
@@ -374,12 +468,14 @@ def find_ontology(query: str, max_results: int = 20) -> list[OntologyTuple]:
 
     Matching is case-insensitive substring over both the acronym and the human-readable
     name. Ranking prefers exact acronym matches, then acronym/name prefix matches, then
-    substring hits. `max_results` is capped at 50 client-side.
+    substring hits. `max_results` is capped at 50 client-side; `page` is 1-indexed to
+    retrieve subsequent slices of the ranked matches.
 
-    Implementation note: BioPortal's `/ontologies` endpoint returns the full catalog;
-    filtering and ranking happen client-side. One HTTP call per invocation.
+    Implementation note: BioPortal's `/ontologies` endpoint returns the full catalog and
+    is cached in memory with a TTL; filtering, ranking, and paging happen client-side.
     """
     query = _require_nonblank(query, "query")
+    page = _require_page(page)
     query_lower = query.lower()
     capped_max = max(1, min(max_results, _MAX_SEARCH_RESULTS))
 
@@ -401,7 +497,8 @@ def find_ontology(query: str, max_results: int = 20) -> list[OntologyTuple]:
             )
 
     candidates.sort(key=lambda t: _rank_ontology_match(t, query_lower))
-    return candidates[:capped_max]
+    start = (page - 1) * capped_max
+    return candidates[start : start + capped_max]
 
 
 # ---------------------------------------------------------------------------
@@ -545,6 +642,7 @@ def find_class(
     query: str,
     ontology_acronym: str | None = None,
     max_results: int = 20,
+    page: int = 1,
 ) -> list[ClassSearchHit]:
     """Free-text search for ontology classes, returning a ranked list of candidates.
 
@@ -559,12 +657,16 @@ def find_class(
 
     `max_results` is capped at 50 client-side; values above that are silently
     truncated to avoid flooding the orchestrating LLM's context with low-ranked
-    candidates.
+    candidates. Pass `page` (1-indexed, default 1) to retrieve subsequent pages
+    from BioPortal's `/search` endpoint.
     """
     query = _require_nonblank(query, "query")
+    page = _require_page(page)
     capped_max = max(1, min(max_results, _MAX_SEARCH_RESULTS))
 
     params: dict[str, str] = {"q": query, "pagesize": str(capped_max)}
+    if page > 1:
+        params["page"] = str(page)
     if ontology_acronym is not None:
         # Only validate when actually provided; absent (None) means "search all ontologies".
         params["ontologies"] = _require_nonblank(ontology_acronym, "ontology_acronym")

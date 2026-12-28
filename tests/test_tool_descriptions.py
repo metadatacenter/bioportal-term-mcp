@@ -46,9 +46,9 @@ def test_each_tool_has_a_description(name: str):
 EXPECTED_PARAMETERS = {
     "ping": ({"message"}, {"message"}),
     "get_ontology": ({"acronym"}, {"acronym"}),
-    "find_ontology": ({"query", "max_results"}, {"query"}),
+    "find_ontology": ({"query", "max_results", "page"}, {"query"}),
     "get_class": ({"class_iri", "ontology_acronym"}, {"class_iri", "ontology_acronym"}),
-    "find_class": ({"query", "ontology_acronym", "max_results"}, {"query"}),
+    "find_class": ({"query", "ontology_acronym", "max_results", "page"}, {"query"}),
 }
 
 

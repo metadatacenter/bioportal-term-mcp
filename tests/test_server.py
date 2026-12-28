@@ -23,6 +23,7 @@ import pytest
 import respx
 from httpx import Response
 
+from bioportal_term_mcp import server
 from bioportal_term_mcp.server import (
     ClassSearchHit,
     ClassTuple,
@@ -975,3 +976,120 @@ class TestFindClass:
         # Without scope, we expect hits from at least two ontologies in the top 20.
         acronyms = {hit.ontology_acronym for hit in results if hit.ontology_acronym}
         assert len(acronyms) >= 2
+
+
+# ---------------------------------------------------------------------------
+# TTL cache, pagination, and IRI syntax checks
+# ---------------------------------------------------------------------------
+
+
+class TestResponseCache:
+    @respx.mock
+    def test_repeated_get_ontology_uses_ttl_cache(self, api_key: None):
+        route = respx.get("https://data.bioontology.org/ontologies/DOID").mock(
+            return_value=Response(
+                200,
+                json={
+                    "@id": "https://data.bioontology.org/ontologies/DOID",
+                    "acronym": "DOID",
+                    "name": "Human Disease Ontology",
+                },
+            )
+        )
+
+        first = get_ontology("DOID")
+        second = get_ontology("DOID")
+
+        assert first == second
+        assert route.call_count == 1
+
+    @respx.mock
+    def test_cache_expires_after_ttl(self, api_key: None, monkeypatch: pytest.MonkeyPatch):
+        now = [100.0]
+        monkeypatch.setattr(server.time, "monotonic", lambda: now[0])
+        route = respx.get("https://data.bioontology.org/ontologies/DOID").mock(
+            return_value=Response(
+                200,
+                json={
+                    "@id": "https://data.bioontology.org/ontologies/DOID",
+                    "acronym": "DOID",
+                    "name": "Human Disease Ontology",
+                },
+            )
+        )
+
+        get_ontology("DOID")
+        now[0] += server.CACHE_TTL_SECONDS + 1.0
+        get_ontology("DOID")
+
+        assert route.call_count == 2
+
+    @respx.mock
+    def test_errors_are_not_cached(self, api_key: None):
+        route = respx.get("https://data.bioontology.org/ontologies/DOID").mock(
+            side_effect=[
+                Response(503),
+                Response(
+                    200,
+                    json={
+                        "@id": "https://data.bioontology.org/ontologies/DOID",
+                        "acronym": "DOID",
+                        "name": "Human Disease Ontology",
+                    },
+                ),
+            ]
+        )
+
+        with pytest.raises(httpx.HTTPStatusError):
+            get_ontology("DOID")
+        result = get_ontology("DOID")
+
+        assert result.acronym == "DOID"
+        assert route.call_count == 2
+
+    @respx.mock
+    def test_find_ontology_paging_reuses_cached_catalog(self, api_key: None):
+        catalog = [
+            {
+                "@id": f"https://data.bioontology.org/ontologies/ONT{i:02d}",
+                "acronym": f"ONT{i:02d}",
+                "name": f"Test Ontology {i:02d}",
+            }
+            for i in range(5)
+        ]
+        route = respx.get("https://data.bioontology.org/ontologies").mock(
+            return_value=Response(200, json=catalog)
+        )
+
+        page1 = find_ontology("ont", max_results=2, page=1)
+        page2 = find_ontology("ont", max_results=2, page=2)
+        page3 = find_ontology("ont", max_results=2, page=3)
+        page4 = find_ontology("ont", max_results=2, page=4)
+
+        assert [o.acronym for o in page1] == ["ONT00", "ONT01"]
+        assert [o.acronym for o in page2] == ["ONT02", "ONT03"]
+        assert [o.acronym for o in page3] == ["ONT04"]
+        assert page4 == []
+        assert route.call_count == 1
+
+
+class TestPagination:
+    @respx.mock
+    def test_find_class_passes_page_param_when_greater_than_one(self, api_key: None):
+        route = respx.get("https://data.bioontology.org/search").mock(
+            return_value=Response(200, json={"collection": []})
+        )
+
+        find_class("disease", max_results=10, page=1)
+        find_class("disease", max_results=10, page=3)
+
+        assert "page=" not in str(route.calls[0].request.url)
+        assert "page=3" in str(route.calls[1].request.url)
+
+    @pytest.mark.usefixtures("no_network")
+    @pytest.mark.parametrize("bad_page", [0, -1, True, False, 100_000])
+    def test_find_class_and_find_ontology_reject_invalid_page(self, api_key: None, bad_page):
+        with pytest.raises(ValueError, match="page must be"):
+            find_class("disease", page=bad_page)
+        with pytest.raises(ValueError, match="page must be"):
+            find_ontology("disease", page=bad_page)
