@@ -356,10 +356,9 @@ client's MCP configuration. For Claude Code, edit `~/.claude.json`:
 }
 ```
 
-Notes:
-- Use the absolute path returned by `which uv`. GUI clients don't inherit shell `PATH`.
-- The `env` block is required — subprocesses don't inherit your shell's environment.
-- Restart the MCP client after editing the config; servers are launched once per session.
+Use the absolute path `which uv` prints, and restart the client after editing its configuration. The
+[MCP servers runbook](https://github.com/metadatacenter/cedar-development/blob/develop/ops/MCP-RUNBOOK.md#configure)
+covers registration for all four CEDAR servers.
 
 ## Development
 

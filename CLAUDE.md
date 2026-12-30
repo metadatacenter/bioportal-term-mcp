@@ -9,8 +9,10 @@ Start with these, in order:
    orchestrating LLM.
 3. **[CEDAR MCP Servers Roadmap](https://github.com/metadatacenter/cedar-development/blob/develop/ops/MCP-ROADMAP.md)** — what is left to do, here and across the
    four servers.
+4. **[MCP Servers Runbook](https://github.com/metadatacenter/cedar-development/blob/develop/ops/MCP-RUNBOOK.md#shared-conventions)** — the conventions all four servers
+   share: descriptions as documentation, secrets, standard output and errors.
 
-After those three, the code is self-explanatory. Patterns to mirror:
+After those, the code is self-explanatory. Patterns to mirror:
 
 - Each tool: input validation via `_require_nonblank`, HTTP via `_bioportal_get`,
   Pydantic `BaseModel` for output, descriptive docstring (the LLM reads it).

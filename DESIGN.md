@@ -48,8 +48,8 @@ Every tool call is self-contained. No in-memory state carries between calls. No 
 ontology" or "active class" the user sets up first. The orchestrating LLM holds all
 context; the MCP just resolves identifiers to tuples.
 
-This rules out caching as a tool-level concern (we may add a transparent HTTP cache later,
-but it's invisible to callers). It also rules out session-scoped configuration via tools.
+The five-minute cache in `_bioportal_get` is transparent. It changes how fast a call answers and
+nothing a caller has to know. Session-scoped configuration through tools is ruled out.
 
 ## Principle 4: Compose, don't conflate
 
@@ -93,9 +93,8 @@ the tool. The reasoning:
   more useful to the orchestrating LLM than a 301/404 from a malformed URL.
 - The LLM can read the error message and adjust. Vague upstream errors confuse it.
 
-When tools take an IRI (e.g. `get_class(class_iri, ...)`), a similar `_require_iri`
-helper should be added — TODO for the first tool that takes an IRI it doesn't trust the
-caller to have validated.
+A tool that takes an IRI, such as `get_class(class_iri, ...)`, checks it with `_require_iri`, which
+accepts only an absolute IRI.
 
 ## Principle 7: Test layering
 
@@ -129,9 +128,11 @@ schema with its own knowledge to chain across MCPs.
 ## Principle 9: HTTP-layer resilience without server-layer complexity
 
 Network behavior happens in one place: `_bioportal_get`. Configured once:
-- `follow_redirects=True` (BioPortal sometimes 301s on trailing-slash variants)
-- `timeout=30s`
-- API key header
+- A redirect within BioPortal's origin is followed, since BioPortal sometimes redirects
+  trailing-slash variants. A redirect to any other origin is refused.
+- A lookup has 60 seconds in total, and an answer over 32 MiB is abandoned.
+- The API key travels in the `Authorization` header.
+- A successful answer is cached in memory for five minutes.
 
 Tools don't configure HTTP themselves. If a tool needs different network behavior, that's
 a sign the abstraction needs adjusting, not that the tool should reach into httpx directly.
@@ -141,9 +142,8 @@ a sign the abstraction needs adjusting, not that the tool should reach into http
 - **Async vs. sync**: currently sync. If performance becomes a concern (multiple BioPortal
   calls per tool — e.g. `get_class` already makes two), switching `_bioportal_get` to async
   is a tractable change. Not blocking anything yet.
-- **Result caching**: nothing is cached today. If BioPortal rate-limiting becomes a problem
-  or the same ontologies are looked up repeatedly within a session, a simple TTL cache in
-  `_bioportal_get` is the right place to add it. Stays invisible to tools.
+- **Cache lifetime**: five minutes, held in memory. A longer or persistent cache would also belong in
+  `_bioportal_get`, invisible to tools.
 
 ## Two more boundaries
 
