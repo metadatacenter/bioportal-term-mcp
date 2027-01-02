@@ -1,5 +1,7 @@
 # bioportal-term-mcp
 
+[![CI](https://github.com/metadatacenter/bioportal-term-mcp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/metadatacenter/bioportal-term-mcp/actions/workflows/ci.yml)
+
 [BioPortal](https://bioportal.bioontology.org/) is the largest open repository
 of biomedical (and increasingly cross-domain) ontologies. It contains over 1,000
 ontologies covering diseases, anatomy, phenotypes, chemicals,
